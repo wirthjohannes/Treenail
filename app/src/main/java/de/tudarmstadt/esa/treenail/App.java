@@ -9,6 +9,8 @@ import com.minres.coredsl.CoreDslStandaloneSetup;
 import com.minres.coredsl.coreDsl.DescriptionContent;
 import de.tudarmstadt.esa.treenail.codegen.LongnailCodegen;
 import java.io.FileWriter;
+import java.util.Optional;
+
 import org.apache.commons.cli.DefaultParser;
 import org.apache.commons.cli.HelpFormatter;
 import org.apache.commons.cli.Option;
@@ -18,12 +20,14 @@ import org.eclipse.emf.common.util.URI;
 import org.eclipse.emf.ecore.resource.ResourceSet;
 import org.eclipse.xtext.diagnostics.Severity;
 import org.eclipse.xtext.generator.JavaIoFileSystemAccess;
+import org.eclipse.xtext.resource.XtextResource;
+import org.eclipse.xtext.resource.XtextResourceSet;
 import org.eclipse.xtext.util.CancelIndicator;
 import org.eclipse.xtext.validation.CheckMode;
 import org.eclipse.xtext.validation.IResourceValidator;
 
 public class App {
-  @Inject Provider<ResourceSet> resourceSetProvider;
+  @Inject Provider<XtextResourceSet> resourceSetProvider;
   @Inject IResourceValidator validator;
   @Inject JavaIoFileSystemAccess fileAccess;
 
@@ -42,9 +46,9 @@ public class App {
     return (DescriptionContent)resource.getContents().get(0);
   }
 
-  public String generateMLIR(DescriptionContent content) {
-    var codegen = new LongnailCodegen();
-    return codegen.emit(content);
+  public String generateMLIR(DescriptionContent content, boolean respectHLSAttribute, String toplevel) {
+    var codegen = new LongnailCodegen(respectHLSAttribute);
+    return codegen.emit(content, toplevel);
   }
 
   public static App getInstance() {
@@ -64,6 +68,19 @@ public class App {
             .required(false)
             .desc("file to store the emitted MLIR code for Longnail")
             .build());
+    options.addOption(
+        Option.builder("t")
+            .longOpt("top")
+            .argName("identifier")
+            .hasArg()
+            .required(false)
+            .desc("identifier of the top level definition to be processed; if not defined, all will be processed")
+            .build());
+    options.addOption(
+        Option.builder()
+            .longOpt("respectHLSAttr")
+            .desc("When provided, only generate MLIR for instructions with the [[hls]] attribute")
+            .build());
     options.addOption(Option.builder("h")
                           .longOpt("help")
                           .required(false)
@@ -82,6 +99,8 @@ public class App {
     var options = createOptions();
     String coreDescPath = null;
     String mlirOutPath = null;
+    String toplevel = null;
+    boolean respectHLS = false;
     try {
       var cmd = new DefaultParser().parse(options, args);
       if (cmd.hasOption("h")) {
@@ -98,6 +117,8 @@ public class App {
 
       coreDescPath = remainingArgs[0];
       mlirOutPath = cmd.getOptionValue("o");
+      toplevel = cmd.getOptionValue("t");
+      respectHLS = cmd.hasOption("respectHLSAttr");
     } catch (ParseException e) {
       System.err.println(e.getMessage());
       printHelp(options);
@@ -109,7 +130,7 @@ public class App {
     if (content == null)
       System.exit(3);
 
-    var mlir = app.generateMLIR(content);
+    var mlir = app.generateMLIR(content, respectHLS, toplevel);
     if (mlir == null)
       System.exit(4);
 

@@ -23,7 +23,7 @@ class AppTest {
     var content = appInst.parse(fileName);
     assertNotNull(content, "app should be able to parse a simple CoreDSL file");
     assertTrue(
-        appInst.generateMLIR(content).startsWith("coredsl.isax \"Test1\""),
+        appInst.generateMLIR(content, null).startsWith("coredsl.isax \"Test1\""),
         "app should be able to generate MLIR");
   }
 
@@ -33,7 +33,7 @@ class AppTest {
     var fileName =
         getClass().getResource("split_enc_field.core_desc").getPath();
     var content = appInst.parse(fileName);
-    var mlirCode = appInst.generateMLIR(content);
+    var mlirCode = appInst.generateMLIR(content, null);
     assertNotNull(content, "app should be able to parse a simple CoreDSL file");
     assertTrue(mlirCode.startsWith("coredsl.isax \"TestSplitEncFields\""),
                "app should be able to generate MLIR");
@@ -53,7 +53,7 @@ class AppTest {
     var fileName =
         getClass().getResource("reversed_enc_field.core_desc").getPath();
     var content = appInst.parse(fileName);
-    var mlirCode = appInst.generateMLIR(content);
+    var mlirCode = appInst.generateMLIR(content, null);
     assertNotNull(content, "app should be able to parse a simple CoreDSL file");
     assertTrue(mlirCode.startsWith("coredsl.isax \"TestReversedEncFields\""),
                "app should be able to generate MLIR");
@@ -86,7 +86,7 @@ class AppTest {
     var appInst = App.getInstance();
     var fileName = getClass().getResource("const_volatile.core_desc").getPath();
     var content = appInst.parse(fileName);
-    var mlirCode = appInst.generateMLIR(content);
+    var mlirCode = appInst.generateMLIR(content, null);
     assertNotNull(mlirCode, "MLIR should be output without errors");
     // Test register files with qualifiers
     assertTrue(mlirCode.contains("coredsl.register core_x @X[32] : ui32"));
@@ -134,7 +134,7 @@ class AppTest {
     var expectedContent = appInst.parse(expectedFileName);
     assertNotNull(expectedContent,
                   "app should be able to parse a simple CoreDSL file");
-    var expectedMlir = appInst.generateMLIR(expectedContent);
+    var expectedMlir = appInst.generateMLIR(expectedContent, null);
     assertNotNull(expectedMlir);
 
     var testFileName =
@@ -143,7 +143,7 @@ class AppTest {
             .getPath();
     var testContent = appInst.parse(testFileName);
     assertNotNull(testContent);
-    var gotMlir = appInst.generateMLIR(testContent);
+    var gotMlir = appInst.generateMLIR(testContent, null);
     assertNotNull(gotMlir);
 
     assertEquals(gotMlir, expectedMlir);
@@ -154,7 +154,7 @@ class AppTest {
     var appInst = App.getInstance();
     var fileName = getClass().getResource("short_circuit.core_desc").getPath();
     var content = appInst.parse(fileName);
-    var mlirCode = appInst.generateMLIR(content);
+    var mlirCode = appInst.generateMLIR(content, null);
     assertNotNull(mlirCode);
     // clang-format off
     // LogicalAndTest
@@ -289,7 +289,7 @@ class AppTest {
     var fileName = getClass().getResource("nested_lvalues.core_desc").getPath();
     var content = appInst.parse(fileName);
     assertNotNull(content, "app should be able to parse a simple CoreDSL file");
-    var mlirCode = appInst.generateMLIR(content);
+    var mlirCode = appInst.generateMLIR(content, null);
     assertNotNull(mlirCode);
     // clang-format off
     // SimpleRegStore
@@ -396,7 +396,7 @@ class AppTest {
             .getResource("architectural_state_in_range_spec.core_desc")
             .getPath();
     var content = appInst.parse(fileName);
-    var mlirCode = appInst.generateMLIR(content);
+    var mlirCode = appInst.generateMLIR(content, null);
     assertNotNull(mlirCode);
     // clang-format off
     // TestArchStateIsFrom

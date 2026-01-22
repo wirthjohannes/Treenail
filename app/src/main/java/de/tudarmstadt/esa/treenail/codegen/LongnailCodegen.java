@@ -8,31 +8,12 @@ import static java.util.stream.Collectors.joining;
 import com.minres.coredsl.analysis.AnalysisContext;
 import com.minres.coredsl.analysis.ConstantValue.StatusCode;
 import com.minres.coredsl.analysis.CoreDslAnalyzer;
-import com.minres.coredsl.coreDsl.AlwaysBlock;
-import com.minres.coredsl.coreDsl.Attribute;
-import com.minres.coredsl.coreDsl.Declaration;
-import com.minres.coredsl.coreDsl.DeclarationStatement;
-import com.minres.coredsl.coreDsl.Declarator;
-import com.minres.coredsl.coreDsl.DescriptionContent;
-import com.minres.coredsl.coreDsl.Encoding;
-import com.minres.coredsl.coreDsl.EntityReference;
-import com.minres.coredsl.coreDsl.ExpressionInitializer;
-import com.minres.coredsl.coreDsl.FunctionDefinition;
-import com.minres.coredsl.coreDsl.ISA;
-import com.minres.coredsl.coreDsl.IndexAccessExpression;
-import com.minres.coredsl.coreDsl.Instruction;
-import com.minres.coredsl.coreDsl.ListInitializer;
-import com.minres.coredsl.coreDsl.NamedEntity;
-import com.minres.coredsl.coreDsl.Statement;
-import com.minres.coredsl.coreDsl.TypeQualifier;
+import com.minres.coredsl.coreDsl.*;
 import com.minres.coredsl.type.AddressSpaceType;
 import com.minres.coredsl.type.ArrayType;
-import com.minres.coredsl.type.CoreDslType;
+
 import java.math.BigInteger;
-import java.util.LinkedHashMap;
-import java.util.LinkedList;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.eclipse.emf.ecore.EObject;
@@ -42,13 +23,30 @@ import org.eclipse.xtext.validation.ValidationMessageAcceptor;
 public class LongnailCodegen implements ValidationMessageAcceptor {
   public static final int N_SPACES = 2;
 
-  public String emit(DescriptionContent content) {
+  private boolean respectHLSAttribute;
+
+  public LongnailCodegen(boolean respectHLSAttribute) {
+    this.respectHLSAttribute = respectHLSAttribute;
+  }
+
+  public String emit(DescriptionContent content, String toplevel) {
     var defs = content.getDefinitions();
     var anaRes = CoreDslAnalyzer.analyze(content, this);
 
     String isaCode = "";
-    for (var isa : defs) {
-      isaCode += emitISA(isa, anaRes.results.get(isa));
+    if (toplevel == null) {
+      for (var isa : defs) {
+        isaCode += handleISA(isa, anaRes.results.get(isa));
+      }
+    } else {
+      boolean found = false;
+      for (var isa : defs) {
+        if (isa.getName().equals(toplevel)) {
+          isaCode += handleISA(isa, anaRes.results.get(isa));
+          found = true;
+        }
+      }
+      if (!found) System.out.println("WARNING: no toplevel with name " + toplevel + "found!");
     }
 
     return isaCode;
@@ -60,6 +58,11 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
         return true;
 
     return false;
+  }
+
+  private boolean doHLS(List<Attribute> attrs, AnalysisContext ctx) {
+    if (!respectHLSAttribute) return true;
+    else return hasAttr(attrs, "hls");
   }
 
   private static boolean isEnabled(List<Attribute> attrs, AnalysisContext ctx) {
@@ -85,22 +88,61 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
     return true;
   }
 
-  private String emitISA(ISA isa, AnalysisContext ctx) {
-    var sb = new StringBuilder();
+  private String handleISA(ISA isa, AnalysisContext ctx) {
+    if (isa instanceof InstructionSet i) {
+      return emitInstructionSet(i, ctx);
+    } else if (isa instanceof CoreDef core) {
+      return emitCore(core, ctx);
+    } else {
+      System.out.println("WARNING: No implementation to handle " + isa);
+      return "";
+    }
+  }
 
+  private String emitCore(CoreDef core, AnalysisContext ctx) {
+    var sb = new StringBuilder();
+    sb.append(format("coredsl.isax \"%s\" {\n", core.getName()));
+    for (var stmt : core.getArchStateBody()) {
+      handleStatement(stmt, ctx, sb);
+    }
+    sb.append("}\n");
+
+    for (var isa : core.getProvidedInstructionSets()) {
+      sb.append(emitInstructionSet(isa, ctx));
+    }
+
+    return sb.toString();
+  }
+
+  private void handleStatement(Statement stmt, AnalysisContext ctx, StringBuilder sb) {
+    if (!(stmt instanceof DeclarationStatement)) {
+      System.out.println(
+              "NYI: Support for parameter assignments etc. Ignoring...");
+      return;
+    }
+    assert stmt instanceof DeclarationStatement
+            : "NYI: Support for parameter assignments etc.";
+    var declStmt = (DeclarationStatement)stmt;
+    var elem = emitArchitecturalStateElement(declStmt.getDeclaration(), ctx);
+    if (elem != null)
+      sb.append(elem.indent(N_SPACES));
+  }
+
+  private String emitInstructionSet(InstructionSet isa, AnalysisContext ctx) {
+    var sb = new StringBuilder();
     sb.append(format("coredsl.isax \"%s\" {\n", isa.getName()));
+    handleInstructionSet(isa, sb, ctx);
+    sb.append("}\n");
+    return sb.toString();
+  }
+
+  private void handleInstructionSet(InstructionSet isa, StringBuilder sb, AnalysisContext ctx) {
+    if (isa.getSuperType() != null) {
+      handleInstructionSet(isa.getSuperType(), sb, ctx);
+    }
+
     for (var stmt : isa.getArchStateBody()) {
-      if (!(stmt instanceof DeclarationStatement)) {
-        System.out.println(
-            "NYI: Support for parameter assignments etc. Ignoring...");
-        continue;
-      }
-      assert stmt instanceof DeclarationStatement
-          : "NYI: Support for parameter assignments etc.";
-      var declStmt = (DeclarationStatement)stmt;
-      var elem = emitArchitecturalStateElement(declStmt.getDeclaration(), ctx);
-      if (elem != null)
-        sb.append(elem.indent(N_SPACES));
+      handleStatement(stmt, ctx, sb);
     }
 
     for (var func : isa.getFunctions())
@@ -108,7 +150,7 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
 
     for (var inst : isa.getInstructions()) {
       // emit only if not disabled via attributes
-      if (isEnabled(inst.getAttributes(), ctx))
+      if (isEnabled(inst.getAttributes(), ctx) && doHLS(inst.getAttributes(), ctx))
         sb.append(emitInstruction(inst, ctx).indent(N_SPACES));
     }
 
@@ -117,9 +159,6 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
       if (isEnabled(always.getAttributes(), ctx))
         sb.append(emitAlwaysBlock(always, ctx).indent(N_SPACES));
     }
-
-    sb.append("}\n");
-    return sb.toString();
   }
 
   private String emitConstParam(Declarator dtor, boolean isVolatile,
