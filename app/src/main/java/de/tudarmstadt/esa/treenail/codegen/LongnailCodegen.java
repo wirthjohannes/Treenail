@@ -36,13 +36,13 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
     String isaCode = "";
     if (toplevel == null) {
       for (var isa : defs) {
-        isaCode += handleISA(isa, anaRes.results.get(isa));
+        isaCode += emitISA(isa, anaRes.results.get(isa));
       }
     } else {
       boolean found = false;
       for (var isa : defs) {
         if (isa.getName().equals(toplevel)) {
-          isaCode += handleISA(isa, anaRes.results.get(isa));
+          isaCode += emitISA(isa, anaRes.results.get(isa));
           found = true;
         }
       }
@@ -88,7 +88,7 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
     return true;
   }
 
-  private String handleISA(ISA isa, AnalysisContext ctx) {
+  private String emitISA(ISA isa, AnalysisContext ctx) {
     if (isa instanceof InstructionSet i) {
       return emitInstructionSet(i, ctx);
     } else if (isa instanceof CoreDef core) {
@@ -99,36 +99,26 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
     }
   }
 
+  private HashSet<InstructionSet> handledInstructionSets = new HashSet<>();
+
   private String emitCore(CoreDef core, AnalysisContext ctx) {
+    handledInstructionSets.clear();
     var sb = new StringBuilder();
     sb.append(format("coredsl.isax \"%s\" {\n", core.getName()));
     for (var stmt : core.getArchStateBody()) {
       handleStatement(stmt, ctx, sb);
     }
-    sb.append("}\n");
 
     for (var isa : core.getProvidedInstructionSets()) {
-      sb.append(emitInstructionSet(isa, ctx));
+      handleInstructionSet(isa, sb, ctx);
     }
+    sb.append("}\n");
 
     return sb.toString();
   }
 
-  private void handleStatement(Statement stmt, AnalysisContext ctx, StringBuilder sb) {
-    if (!(stmt instanceof DeclarationStatement)) {
-      System.out.println(
-              "NYI: Support for parameter assignments etc. Ignoring...");
-      return;
-    }
-    assert stmt instanceof DeclarationStatement
-            : "NYI: Support for parameter assignments etc.";
-    var declStmt = (DeclarationStatement)stmt;
-    var elem = emitArchitecturalStateElement(declStmt.getDeclaration(), ctx);
-    if (elem != null)
-      sb.append(elem.indent(N_SPACES));
-  }
-
   private String emitInstructionSet(InstructionSet isa, AnalysisContext ctx) {
+    handledInstructionSets.clear();
     var sb = new StringBuilder();
     sb.append(format("coredsl.isax \"%s\" {\n", isa.getName()));
     handleInstructionSet(isa, sb, ctx);
@@ -137,6 +127,8 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
   }
 
   private void handleInstructionSet(InstructionSet isa, StringBuilder sb, AnalysisContext ctx) {
+    if (handledInstructionSets.contains(isa)) return;
+    handledInstructionSets.add(isa);
     if (isa.getSuperType() != null) {
       handleInstructionSet(isa.getSuperType(), sb, ctx);
     }
@@ -159,6 +151,20 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
       if (isEnabled(always.getAttributes(), ctx))
         sb.append(emitAlwaysBlock(always, ctx).indent(N_SPACES));
     }
+  }
+
+  private void handleStatement(Statement stmt, AnalysisContext ctx, StringBuilder sb) {
+    if (!(stmt instanceof DeclarationStatement)) {
+      System.out.println(
+              "NYI: Support for parameter assignments etc. Ignoring...");
+      return;
+    }
+    assert stmt instanceof DeclarationStatement
+            : "NYI: Support for parameter assignments etc.";
+    var declStmt = (DeclarationStatement)stmt;
+    var elem = emitArchitecturalStateElement(declStmt.getDeclaration(), ctx);
+    if (elem != null)
+      sb.append(elem.indent(N_SPACES));
   }
 
   private String emitConstParam(Declarator dtor, boolean isVolatile,
@@ -271,6 +277,8 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
       // registers
       proto = "core_csr";
       addressWidth = 12;
+    } else if (hasAttr(dtor.getAttributes(), "no_hls")) {
+      return "";
     }
     assert !proto.isEmpty() : "NYI: Custom address spaces";
 
