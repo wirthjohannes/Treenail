@@ -133,6 +133,10 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
       handleInstructionSet(isa.getSuperType(), sb, ctx);
     }
 
+    for (InstructionSet subIsa : isa.getProvidedInstructionSets()) {
+      handleInstructionSet(subIsa, sb, ctx);
+    }
+
     for (var stmt : isa.getArchStateBody()) {
       handleStatement(stmt, ctx, sb);
     }
