@@ -144,9 +144,11 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
     for (var func : isa.getFunctions())
       sb.append(emitFunction(func, ctx).indent(N_SPACES));
 
+    boolean allHLS = hasAttr(isa.getCommonInstructionAttributes(), "hls");
+
     for (var inst : isa.getInstructions()) {
       // emit only if not disabled via attributes
-      if (isEnabled(inst.getAttributes(), ctx) && doHLS(inst.getAttributes(), ctx))
+      if (isEnabled(inst.getAttributes(), ctx) && (allHLS || doHLS(inst.getAttributes(), ctx)))
         sb.append(emitInstruction(inst, ctx).indent(N_SPACES));
     }
 
