@@ -281,7 +281,7 @@ public class LongnailCodegen implements ValidationMessageAcceptor {
       // registers
       proto = "core_csr";
       addressWidth = 12;
-    } else if (hasAttr(dtor.getAttributes(), "no_hls")) {
+    } else if (respectHLSAttribute && !hasAttr(dtor.getAttributes(), "hls")) {
       return "";
     }
     assert !proto.isEmpty() : "NYI: Custom address spaces";
