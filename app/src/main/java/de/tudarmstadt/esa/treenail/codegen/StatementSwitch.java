@@ -21,7 +21,7 @@ import com.minres.coredsl.coreDsl.NamedEntity;
 import com.minres.coredsl.coreDsl.ReturnStatement;
 import com.minres.coredsl.coreDsl.SpawnStatement;
 import com.minres.coredsl.coreDsl.util.CoreDslSwitch;
-import com.minres.coredsl.type.IntegerType;
+
 import java.math.BigInteger;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -32,7 +32,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import org.eclipse.emf.ecore.EObject;
 
-class StatementSwitch extends CoreDslSwitch<Object> {
+class StatementSwitch extends CoreDslSwitch<Object> implements BaseCodegen {
   private final AnalysisContext ac;
   private final ConstructionContext cc;
   private final ExpressionSwitch exprSwitch;
@@ -53,26 +53,26 @@ class StatementSwitch extends CoreDslSwitch<Object> {
 
   @Override
   public Object caseDeclaration(Declaration decl) {
-    assert decl.getQualifiers().isEmpty()
-        : "NYI: Const/volatile for local variables";
+    check(decl.getQualifiers().isEmpty(),
+        "NYI: Const/volatile for local variables", decl);
 
     for (var dtor : decl.getDeclarators()) {
-      assert ac.getStorageClass(dtor) == StorageClass.local;
+      check(ac.getStorageClass(dtor) == StorageClass.local, "", dtor);
       var type = ac.getDeclaredType(dtor);
-      assert type.isIntegerType() : "NYI: Local arrays";
+      check(type.isIntegerType(), "NYI: Local arrays", dtor);
       var init = dtor.getInitializer();
       if (init == null) {
         // Spec: Unitialized variables have an undefined value. It simplifies IR
         // construction if we just assume them to be zero. Unnecessary const ops
         // will be canonicalized away later in MLIR.
-        var zero = cc.makeConst(BigInteger.ZERO, mapType(type));
+        var zero = cc.makeConst(BigInteger.ZERO, mapType(type), decl);
         cc.setValue(dtor, zero);
         continue;
       }
 
-      assert init instanceof ExpressionInitializer : "NYI: List initializers";
+      check(init instanceof ExpressionInitializer, "NYI: List initializers", dtor);
       var value = exprSwitch.doSwitch(((ExpressionInitializer)init).getValue());
-      var castValue = cc.makeCast(value, mapType(type));
+      var castValue = cc.makeCast(value, mapType(type), decl);
       cc.setValue(dtor, castValue);
     }
 
@@ -95,7 +95,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
   public Object caseReturnStatement(ReturnStatement retStmt) {
     var expr = retStmt.getValue();
     if (expr == null) {
-      cc.emitLn("return");
+      cc.emitLn(retStmt, "return");
       cc.setTerminatorWasEmitted();
       return this;
     }
@@ -103,12 +103,12 @@ class StatementSwitch extends CoreDslSwitch<Object> {
     EObject funcDef = retStmt.eContainer();
     while (funcDef != null && !(funcDef instanceof FunctionDefinition))
       funcDef = funcDef.eContainer();
-    assert funcDef != null : "Return statement outside of function?";
+    check(funcDef != null, "Return statement outside of function?", retStmt);
 
     var sig = ac.getFunctionSignature((FunctionDefinition)funcDef);
     var retTy = mapType(sig.getReturnType());
-    var retVal = cc.makeCast(exprSwitch.doSwitch(expr), retTy);
-    cc.emitLn("return %s : %s", retVal, retTy);
+    var retVal = cc.makeCast(exprSwitch.doSwitch(expr), retTy, retStmt);
+    cc.emitLn(retStmt, "return %s : %s", retVal, retTy);
     cc.setTerminatorWasEmitted();
     return this;
   }
@@ -116,7 +116,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
   @Override
   public Object caseIfStatement(IfStatement ifStmt) {
     var cond = exprSwitch.doSwitch(ifStmt.getCondition());
-    var cast = cc.makeI1Cast(cond);
+    var cast = cc.makeI1Cast(cond, ifStmt);
 
     var values = cc.getValues();
     var counter = cc.getCounter();
@@ -149,7 +149,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
     if (thenUpdated.isEmpty() && elseUpdated.isEmpty()) {
       // In lieu of proper live analysis: no local entities were written in
       // either branch, so we can emit a simple no-result `scf.if`.
-      cc.emitLn("scf.if %s {\n%s}%s", cast,
+      cc.emitLn(ifStmt, "scf.if %s {\n%s}%s", cast,
                 thenCC.getStringBuilder().toString().indent(N_SPACES),
                 hasElse ? format(" else {\n%s}",
                                  elseCC.getStringBuilder().toString().indent(
@@ -176,16 +176,16 @@ class StatementSwitch extends CoreDslSwitch<Object> {
     Streams.forEachPair(updated.stream(), resultValues.stream(),
                         (ent, val) -> { cc.setValue(ent, val); });
 
-    thenCC.emitLn(
+    thenCC.emitLn(ifStmt,
         "scf.yield %s : %s",
         thenYieldValues.stream().map(Object::toString).collect(joining(", ")),
         resultTypes.stream().map(Object::toString).collect(joining(", ")));
-    elseCC.emitLn(
+    elseCC.emitLn(ifStmt,
         "scf.yield %s : %s",
         elseYieldValues.stream().map(Object::toString).collect(joining(", ")),
         resultTypes.stream().map(Object::toString).collect(joining(", ")));
 
-    cc.emitLn(
+    cc.emitLn(ifStmt,
         "%s = scf.if %s -> (%s) {\n%s} else {\n%s}",
         resultValues.stream().map(Object::toString).collect(joining(", ")),
         cast, resultTypes.stream().map(Object::toString).collect(joining(", ")),
@@ -256,7 +256,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
       condAna.bound = condAna.bound.negate();
       break;
     default:
-      assert false : "emitScfFor: NYI relation";
+      error("emitScfFor: NYI relation", loop);
       break;
     }
 
@@ -289,9 +289,9 @@ class StatementSwitch extends CoreDslSwitch<Object> {
     var actualIterType = MLIRType.getType(minBitWidth, isActualSigned);
 
     // For now, only loops with constant bounds/trip counts are supported.
-    var from = cc.makeHWConst(initAna.value, actualIterType.width);
-    var to = cc.makeHWConst(condAna.bound, actualIterType.width);
-    var step = cc.makeHWConst(actionAna.step, actualIterType.width);
+    var from = cc.makeHWConst(initAna.value, actualIterType.width, loop);
+    var to = cc.makeHWConst(condAna.bound, actualIterType.width, loop);
+    var step = cc.makeHWConst(actionAna.step, actualIterType.width, loop);
 
     // This nested construction will be used for the loop body.
     var forCC = new ConstructionContext(
@@ -302,16 +302,16 @@ class StatementSwitch extends CoreDslSwitch<Object> {
     var iterIndex = forCC.makeAnonymousValue(MLIRType.DUMMY);
     var iterMlirVal = iterIndex;
     if (mustNegateItVar) {
-      var zeroConst = forCC.makeHWConst(BigInteger.ZERO, actualIterType.width);
+      var zeroConst = forCC.makeHWConst(BigInteger.ZERO, actualIterType.width, loop);
       var negatedIdx = forCC.makeAnonymousValue(MLIRType.DUMMY);
-      forCC.emitLn("%s = comb.sub %s, %s : i%d", negatedIdx, zeroConst,
+      forCC.emitLn(loop, "%s = comb.sub %s, %s : i%d", negatedIdx, zeroConst,
                    iterIndex, actualIterType.width);
       iterMlirVal = negatedIdx;
     }
     var iterRawVal = forCC.makeHWConstCast(
         iterMlirVal, actualIterType.width,
-        MLIRType.getType(actualIterType.width, expectedIterType.isSigned));
-    iterMlirVal = forCC.makeCast(iterRawVal, expectedIterType);
+        MLIRType.getType(actualIterType.width, expectedIterType.isSigned), loop);
+    iterMlirVal = forCC.makeCast(iterRawVal, expectedIterType, loop);
     forCC.setValue(iterVar, iterMlirVal);
 
     // Make other iterArgs available in the body, and create result values.
@@ -333,8 +333,8 @@ class StatementSwitch extends CoreDslSwitch<Object> {
 
     // Handle simple case first: no `iter_args`/results.
     if (iterArgs.isEmpty()) {
-      forCC.emitLn("scf.yield");
-      cc.emitLn("scf.for %s%s = %s to %s step %s : i%d {\n%s}",
+      forCC.emitLn(loop, "scf.yield");
+      cc.emitLn(loop, "scf.for %s%s = %s to %s step %s : i%d {\n%s}",
                 isUnsignedCmp ? "unsigned " : "", iterIndex, from, to, step,
                 actualIterType.width,
                 forCC.getStringBuilder().toString().indent(N_SPACES));
@@ -347,7 +347,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
 
     // Emit yield in the nested region.
     var yieldVals = iterArgVars.stream().map(forCC::getValue).toList();
-    forCC.emitLn(
+    forCC.emitLn(loop,
         "scf.yield %s : %s",
         yieldVals.stream().map(Object::toString).collect(joining(", ")),
         iterArgTypesStr);
@@ -360,7 +360,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
     var resultsStr =
         results.stream().map(Object::toString).collect(joining(", "));
 
-    cc.emitLn("%s = scf.for %s%s = %s to %s step %s iter_args(%s) -> (%s) : "
+    cc.emitLn(loop, "%s = scf.for %s%s = %s to %s step %s iter_args(%s) -> (%s) : "
                   + "i%d {\n%s}",
               resultsStr, isUnsignedCmp ? "unsigned " : "", iterIndex, from, to,
               step, iterArgsStr, iterArgTypesStr, actualIterType.width,
@@ -420,10 +420,10 @@ class StatementSwitch extends CoreDslSwitch<Object> {
         argTypes.stream().map(Object::toString).collect(joining(", "));
 
     var cond = new ExpressionSwitch(beforeCC).doSwitch(condExpr);
-    var condCast = beforeCC.makeI1Cast(cond);
+    var condCast = beforeCC.makeI1Cast(cond, loop);
     var beforeCondVals =
         loopCarriedVars.stream().map(beforeCC::getValue).toList();
-    beforeCC.emitLn(
+    beforeCC.emitLn(loop,
         "scf.condition(%s) %s : %s", condCast,
         beforeCondVals.stream().map(Object::toString).collect(joining(", ")),
         argTypesStr);
@@ -436,7 +436,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
 
     var afterYieldVals =
         loopCarriedVars.stream().map(afterCC::getValue).toList();
-    afterCC.emitLn(
+    afterCC.emitLn(loop,
         "scf.yield %s : %s",
         afterYieldVals.stream().map(Object::toString).collect(joining(", ")),
         argTypesStr);
@@ -452,7 +452,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
     var resultsStr =
         results.stream().map(Object::toString).collect(joining(", "));
 
-    cc.emitLn("%s = scf.while (%s) : (%s) -> (%s) {\n%s} do {\n^bb0(%s):\n%s}",
+    cc.emitLn(loop, "%s = scf.while (%s) : (%s) -> (%s) {\n%s} do {\n^bb0(%s):\n%s}",
               resultsStr, beforeArgsStr, argTypesStr, argTypesStr,
               beforeCC.getStringBuilder().toString().indent(N_SPACES),
               afterArgsStr,
@@ -475,8 +475,8 @@ class StatementSwitch extends CoreDslSwitch<Object> {
         new LinkedHashMap<NamedEntity, MLIRValue>(cc.getValues()),
         new AtomicInteger(cc.getCounter()), ac, new StringBuilder());
     new StatementSwitch(spawnCC).doSwitch(spawn.getBody());
-    spawnCC.emitLn("coredsl.end");
-    cc.emitLn("coredsl.spawn {\n%s}",
+    spawnCC.emitLn(spawn, "coredsl.end");
+    cc.emitLn(spawn, "coredsl.spawn {\n%s}",
               spawnCC.getStringBuilder().toString().indent(N_SPACES));
     cc.setTerminatorWasEmitted();
     return this;
@@ -484,7 +484,7 @@ class StatementSwitch extends CoreDslSwitch<Object> {
 
   @Override
   public Object defaultCase(EObject obj) {
-    cc.emitLn("// unhandled: %s", obj);
+    cc.emitLn(obj, "// unhandled: %s", obj);
     return this;
   }
 }

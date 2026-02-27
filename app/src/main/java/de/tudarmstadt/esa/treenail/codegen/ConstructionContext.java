@@ -3,11 +3,13 @@ package de.tudarmstadt.esa.treenail.codegen;
 import com.minres.coredsl.analysis.AnalysisContext;
 import com.minres.coredsl.analysis.CoreDslConstantExpressionEvaluator;
 import com.minres.coredsl.coreDsl.Expression;
-import com.minres.coredsl.coreDsl.IntegerConstant;
 import com.minres.coredsl.coreDsl.NamedEntity;
 import com.minres.coredsl.type.ArrayType;
 import com.minres.coredsl.type.IntegerType;
 import com.minres.coredsl.util.TypedBigInteger;
+import de.tudarmstadt.esa.treenail.App;
+import org.eclipse.emf.ecore.EObject;
+
 import java.math.BigInteger;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -87,44 +89,46 @@ class ConstructionContext {
     return new MLIRValue(Integer.toString(counter.getAndIncrement()), type);
   }
 
-  MLIRValue makeConst(BigInteger value, MLIRType type) {
+  MLIRValue makeConst(BigInteger value, MLIRType type, EObject eObject) {
     assert !(value instanceof TypedBigInteger);
     var result = makeAnonymousValue(type);
-    emitLn("%s = hwarith.constant %d : %s", result, value, type);
+    emitLn(eObject,"%s = hwarith.constant %d : %s", result, value, type);
     return result;
   }
 
-  MLIRValue makeHWConst(BigInteger value, int bitWidth) {
+  MLIRValue makeHWConst(BigInteger value, int bitWidth, EObject eObject) {
     assert !(value instanceof TypedBigInteger);
     var result = makeAnonymousValue(MLIRType.getType(bitWidth, false));
-    emitLn("%s = hw.constant %d : i%d", result, value, bitWidth);
+    emitLn(eObject,"%s = hw.constant %d : i%d", result, value, bitWidth);
     return result;
   }
 
-  MLIRValue makeCast(MLIRValue value, MLIRType type) {
+  MLIRValue makeCast(MLIRValue value, MLIRType type, EObject eObject) {
     if (type == value.type)
       return value;
 
     var result = makeAnonymousValue(type);
-    emitLn("%s = coredsl.cast %s : %s to %s", result, value, value.type, type);
+    emitLn(eObject, "%s = coredsl.cast %s : %s to %s", result, value, value.type, type);
     return result;
   }
 
-  MLIRValue makeI1Cast(MLIRValue value) {
+  MLIRValue makeI1Cast(MLIRValue value, EObject eObject) {
     var result = makeAnonymousValue(MLIRType.DUMMY);
-    emitLn("%s = coredsl.cast %s : %s to i1", result, value, value.type);
+    emitLn(eObject, "%s = coredsl.cast %s : %s to i1", result, value, value.type);
     return result;
   }
 
-  MLIRValue makeHWConstCast(MLIRValue value, int inputWidth, MLIRType type) {
+  MLIRValue makeHWConstCast(MLIRValue value, int inputWidth, MLIRType type, EObject eObject) {
     var result = makeAnonymousValue(type);
-    emitLn("%s = hwarith.cast %s : (i%d) -> %s", result, value, inputWidth,
+    emitLn(eObject, "%s = hwarith.cast %s : (i%d) -> %s", result, value, inputWidth,
            type);
     return result;
   }
 
-  void emitLn(String format, Object... args) {
-    sb.append(String.format(format, args)).append('\n');
+  void emitLn(EObject eObject, String format, Object... args) {
+    sb.append(String.format(format, args));
+    if (App.includeCoreDSLReferences) sb.append(" //").append(BaseCodegen.getFilePositionS(eObject));
+    sb.append('\n');
   }
 
   Set<NamedEntity> getUpdatedEntities() {

@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.eclipse.emf.ecore.EObject;
 
-class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
+class ExpressionSwitch extends CoreDslSwitch<MLIRValue> implements BaseCodegen {
   private final AnalysisContext ac;
   private final ConstructionContext cc;
 
@@ -64,7 +64,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
     public MLIRValue caseEntityReference(EntityReference reference) {
       var entity = reference.getTarget();
       var type = mapType(ac.getDeclaredType(entity));
-      var castValue = cc.makeCast(newValue, type);
+      var castValue = cc.makeCast(newValue, type, reference);
 
       if (cc.hasValue(entity)) {
         // It's a local variable, just put it in the value map.
@@ -74,7 +74,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
 
       // Otherwise, we update an architectural state element and have to emit a
       // `coredsl.set`.
-      cc.emitLn("coredsl.set @%s = %s : %s", entity.getName(), castValue, type);
+      cc.emitLn(reference, "coredsl.set @%s = %s : %s", entity.getName(), castValue, type);
       return castValue;
     }
 
@@ -105,33 +105,32 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
             bitAccessOldValue = cc.getValue(entity);
           else {
             bitAccessOldValue = cc.makeAnonymousValue(mapType(targetType));
-            cc.emitLn("%s = coredsl.get @%s : %s", bitAccessOldValue,
+            cc.emitLn(access, "%s = coredsl.get @%s : %s", bitAccessOldValue,
                       entity.getName(), bitAccessOldValue.type);
           }
 
           if (!isTopLevel) {
             var resValue = cc.makeAnonymousValue(accessType);
-            cc.emitLn("%s = coredsl.bitextract %s[%s] : (%s) -> %s", resValue,
+            cc.emitLn(access,"%s = coredsl.bitextract %s[%s] : (%s) -> %s", resValue,
                       bitAccessOldValue, index, bitAccessOldValue.type,
                       accessType);
             returnValue = resValue;
           }
         } else {
-          assert !isLocal : "NYI: local arrays";
+          check(!isLocal, "NYI: local arrays", access);
           if (!isTopLevel) {
             var writtenValue = cc.makeAnonymousValue(accessType);
-            cc.emitLn("%s = coredsl.get @%s[%s] : %s", writtenValue,
+            cc.emitLn(access, "%s = coredsl.get @%s[%s] : %s", writtenValue,
                       entity.getName(), index, accessType);
             returnValue = writtenValue;
           }
         }
-        assert finalStore == null;
+        check(finalStore == null, "finalStore should not be set", access);
         finalStore = new FinalStoreInfo(isBitAccess, index, entity,
                                         bitAccessOldValue, accessType);
       } else {
-        assert target instanceof IndexAccessExpression
-            : "NYI: Nested Lvalues other than IndexAccessExpression: " +
-              target.getClass();
+        check(target instanceof IndexAccessExpression, "NYI: Nested Lvalues other than IndexAccessExpression: " +
+                target.getClass(), access);
         // For nested IndexAccessExpressions, we need to generate code like
         // this:
         // CoreDSL: "a[b][c][d] = res;"
@@ -155,9 +154,8 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
         // than extracting the value first
         if (!isTopLevel) {
           var resValue = cc.makeAnonymousValue(accessType);
-          assert isBitAccess : ("NYI: Non top-level element access can only "
-                                + "happen with multidimensional local arrays");
-          cc.emitLn("%s = coredsl.bitextract %s[%s] : (%s) -> %s", resValue,
+          check(isBitAccess, "NYI: Non top-level element access can only happen with multidimensional local arrays", access);
+          cc.emitLn(access, "%s = coredsl.bitextract %s[%s] : (%s) -> %s", resValue,
                     valueToStore, index, valueToStore.type, accessType);
           returnValue = resValue;
         }
@@ -165,19 +163,18 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
             new StoreInfo(isBitAccess, index, valueToStore, accessType));
       }
       if (isTopLevel) {
-        var castValue = cc.makeCast(newValue, accessType);
+        var castValue = cc.makeCast(newValue, accessType, access);
         var toStore = castValue;
 
         while (!storeStack.isEmpty()) {
           final StoreInfo store = storeStack.pop();
           // TODO: This can only be implemented when multi dimensional arrays
           // are implemented, which is only possible with local arrays
-          assert store.isBitAccess
-              : ("Non-bit accesses should be impossible if they follow an "
+          check(store.isBitAccess, "Non-bit accesses should be impossible if they follow an "
                  + "IndexAccessExpression as long as multi-dimensional arrays "
-                 + "are not implemented");
+                 + "are not implemented", access);
           var resVal = cc.makeAnonymousValue(store.modifiedValue.type);
-          cc.emitLn("%s = coredsl.bitset %s[%s] = %s : (%s, %s) -> %s", resVal,
+          cc.emitLn(access, "%s = coredsl.bitset %s[%s] = %s : (%s, %s) -> %s", resVal,
                     store.modifiedValue, store.index, toStore,
                     store.modifiedValue.type, store.accessType,
                     store.modifiedValue.type);
@@ -188,19 +185,19 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
         if (finalStore.isBitAccess) {
           var dstType = mapType(ac.getDeclaredType(finalStore.destEntity));
           var updatedValue = cc.makeAnonymousValue(dstType);
-          cc.emitLn("%s = coredsl.bitset %s[%s] = %s : (%s, %s) -> %s",
+          cc.emitLn(access, "%s = coredsl.bitset %s[%s] = %s : (%s, %s) -> %s",
                     updatedValue, finalStore.bitAccessOldValue,
                     finalStore.index, toStore, dstType, finalStore.accessType,
                     updatedValue.type);
           if (isLocal) {
             cc.setValue(finalStore.destEntity, updatedValue);
           } else {
-            cc.emitLn("coredsl.set @%s = %s : %s",
+            cc.emitLn(access, "coredsl.set @%s = %s : %s",
                       finalStore.destEntity.getName(), updatedValue, dstType);
           }
         } else {
-          assert !isLocal : "NYI: local arrays";
-          cc.emitLn("coredsl.set @%s[%s] = %s : %s",
+          check(!isLocal, "NYI: local arrays", access);
+          cc.emitLn(access, "coredsl.set @%s[%s] = %s : %s",
                     finalStore.destEntity.getName(), finalStore.index, toStore,
                     finalStore.accessType);
         }
@@ -212,7 +209,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
 
     @Override
     public MLIRValue defaultCase(EObject obj) {
-      assert false : "NYI: Lvalue other than entity or array access";
+      error("NYI: Lvalue other than entity or array access", obj);
       return null;
     }
   }
@@ -278,11 +275,11 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
                          false);
         break;
       default:
-        assert false : "NYI: Unhandled compound assignment operator: " + opr;
+        error("NYI: Unhandled compound assignment operator: " + opr, assign);
       }
 
       rhsVal =
-          emitBinaryOp(binaryOperatorMap.get(binOpr), type, lhsVal, rhsVal);
+          emitBinaryOp(binaryOperatorMap.get(binOpr), type, lhsVal, rhsVal, assign);
     }
 
     // Perform the store (may fail if `lhs` is an unsupported Lvalue).
@@ -293,7 +290,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
   public MLIRValue caseIntegerConstant(IntegerConstant konst) {
     var type = mapType(ac.getExpressionType(konst));
     var value = cc.getConstantValue(konst, type);
-    return cc.makeConst(value, type);
+    return cc.makeConst(value, type, konst);
   }
 
   @Override
@@ -306,11 +303,11 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
     var type = mapType(ac.getDeclaredType(entity));
     if (cc.isConstant(reference))
       // If it's a compile-time parameter emit a constant
-      return cc.makeConst(cc.getConstantValue(reference, type), type);
+      return cc.makeConst(cc.getConstantValue(reference, type), type, reference);
 
     // Otherwise, emit a `coredsl.get`.
     var result = cc.makeAnonymousValue(type);
-    cc.emitLn("%s = coredsl.get @%s : %s", result, entity.getName(), type);
+    cc.emitLn(reference, "%s = coredsl.get @%s : %s", result, entity.getName(), type);
     return result;
   }
 
@@ -329,20 +326,20 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
     // It's a bit-level access if we're indexing into a scalar.
     if (targetType.isIntegerType()) {
       var target = doSwitch(access.getTarget());
-      cc.emitLn("%s = coredsl.bitextract %s[%s] : (%s) -> %s", result, target,
+      cc.emitLn(access, "%s = coredsl.bitextract %s[%s] : (%s) -> %s", result, target,
                 index, target.type, type);
       return result;
     }
 
     // Otherwise, we indexing into an arch state item and retrieve one or more
     // elements.
-    assert targetType.isAddressSpaceType() || targetType.isArrayType();
-    assert access.getTarget() instanceof EntityReference
-        : "NYI: Element access into a temporary object";
+    check(targetType.isAddressSpaceType() || targetType.isArrayType(), "Should be AddressSpace or Array", access);
+    check(access.getTarget() instanceof EntityReference,
+        "NYI: Element access into a temporary object", access);
     var entity = ((EntityReference)access.getTarget()).getTarget();
-    assert !cc.hasValue(entity) : "NYI: Element access into local arrays";
+    check(!cc.hasValue(entity), "NYI: Element access into local arrays", access);
 
-    cc.emitLn("%s = coredsl.get @%s[%s] : %s", result, entity.getName(), index,
+    cc.emitLn(access, "%s = coredsl.get @%s[%s] : %s", result, entity.getName(), index,
               type);
     return result;
   }
@@ -362,29 +359,29 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
       m(">=", "hwarith.icmp ge"));
 
   private MLIRValue emitBinaryOp(String op, MLIRType resType, MLIRValue lhs,
-                                 MLIRValue rhs) {
+                                 MLIRValue rhs, EObject eObject) {
     var res = cc.makeAnonymousValue(resType);
     var isICMP = op.startsWith("hwarith.icmp");
     if (op.startsWith("hwarith.") && !isICMP)
-      cc.emitLn("%s = %s %s, %s : (%s, %s) -> %s", res, op, lhs, rhs, lhs.type,
+      cc.emitLn(eObject,"%s = %s %s, %s : (%s, %s) -> %s", res, op, lhs, rhs, lhs.type,
                 rhs.type, res.type);
     else {
       var immRes = isICMP ? cc.makeAnonymousValue(resType) : res;
-      cc.emitLn("%s = %s %s, %s : %s, %s", immRes, op, lhs, rhs, lhs.type,
+      cc.emitLn(eObject, "%s = %s %s, %s : %s, %s", immRes, op, lhs, rhs, lhs.type,
                 rhs.type);
       // For backwards compatibility, additionally emit a cast back to ui1
       if (isICMP)
-        cc.emitLn("%s = hwarith.cast %s : (i1) -> ui1", res, immRes);
+        cc.emitLn(eObject, "%s = hwarith.cast %s : (i1) -> ui1", res, immRes);
     }
     return res;
   }
 
   private static MLIRValue convertIntToBool(MLIRValue value,
-                                            ConstructionContext cc) {
+                                            ConstructionContext cc, EObject eObject) {
     if (value.type.isSigned || value.type.width > 1) {
-      var zero = cc.makeConst(BigInteger.ZERO, value.type);
+      var zero = cc.makeConst(BigInteger.ZERO, value.type, eObject);
       var valueAsBool = cc.makeAnonymousValue(MLIRType.getType(1, false));
-      cc.emitLn("%s = hwarith.icmp ne %s %s", valueAsBool, value, zero);
+      cc.emitLn(eObject, "%s = hwarith.icmp ne %s %s", valueAsBool, value, zero);
       return valueAsBool;
     }
     return value;
@@ -399,8 +396,8 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
     final boolean isLOr = "||".equals(opr);
     if (isLAnd || isLOr) {
       var result = cc.makeAnonymousValue(type);
-      var hwarithBoolLhs = convertIntToBool(lhs, cc);
-      var boolLhs = cc.makeI1Cast(hwarithBoolLhs);
+      var hwarithBoolLhs = convertIntToBool(lhs, cc, expr);
+      var boolLhs = cc.makeI1Cast(hwarithBoolLhs, expr);
 
       var values = cc.getValues();
       var counter = cc.getCounter();
@@ -444,12 +441,12 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
       }
       assert yieldConstCC != emitRhsCC;
       var rhs = new ExpressionSwitch(emitRhsCC).doSwitch(expr.getRight());
-      var hwarithBoolRhs = convertIntToBool(rhs, emitRhsCC);
-      emitRhsCC.emitLn("scf.yield %s : %s", hwarithBoolRhs, type);
+      var hwarithBoolRhs = convertIntToBool(rhs, emitRhsCC, expr);
+      emitRhsCC.emitLn(expr, "scf.yield %s : %s", hwarithBoolRhs, type);
 
-      var constToYield = yieldConstCC.makeConst(constValToYield, type);
-      yieldConstCC.emitLn("scf.yield %s : %s", constToYield, type);
-      cc.emitLn("%s = scf.if %s -> (%s) {\n%s} else {\n%s}", result, boolLhs,
+      var constToYield = yieldConstCC.makeConst(constValToYield, type, expr);
+      yieldConstCC.emitLn(expr, "scf.yield %s : %s", constToYield, type);
+      cc.emitLn(expr, "%s = scf.if %s -> (%s) {\n%s} else {\n%s}", result, boolLhs,
                 type, thenCC.getStringBuilder().toString().indent(N_SPACES),
                 elseCC.getStringBuilder().toString().indent(N_SPACES));
       return result;
@@ -458,18 +455,18 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
 
     var op = binaryOperatorMap.get(opr);
     assert op != null : "NYI: operator " + opr;
-    return emitBinaryOp(op, type, lhs, rhs);
+    return emitBinaryOp(op, type, lhs, rhs, expr);
   }
 
   private static final Map<String, String> unaryOperatorMap = Map.ofEntries(
       m("-", "hwarith.sub"), m("!", "hwarith.icmp ne"), m("~", "coredsl.xor"));
 
   private MLIRValue emitIncrementOrDecrement(MLIRValue value,
-                                             boolean decrement) {
+                                             boolean decrement, EObject eObject) {
     var type = getType(value.type.width + 1, value.type.isSigned || decrement);
-    var one = cc.makeConst(BigInteger.ONE, getType(1, false));
+    var one = cc.makeConst(BigInteger.ONE, getType(1, false), eObject);
     return emitBinaryOp(binaryOperatorMap.get(decrement ? "-" : "+"), type,
-                        value, one);
+                        value, one, eObject);
   }
 
   @Override
@@ -486,18 +483,18 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
       var type = mapType(ac.getExpressionType(expr));
       if ("~".equals(opr)) {
         // To invert the value we need a -1 constant to xor with
-        lhs = cc.makeHWConst(BigInteger.ONE.negate(), type.width);
-        lhs = cc.makeHWConstCast(lhs, type.width, type);
+        lhs = cc.makeHWConst(BigInteger.ONE.negate(), type.width, expr);
+        lhs = cc.makeHWConstCast(lhs, type.width, type, expr);
       } else {
-        lhs = cc.makeConst(BigInteger.ZERO, getType(1, false));
+        lhs = cc.makeConst(BigInteger.ZERO, getType(1, false), expr);
       }
-      return emitBinaryOp(unaryOperatorMap.get(opr), type, lhs, oprnd);
+      return emitBinaryOp(unaryOperatorMap.get(opr), type, lhs, oprnd, expr);
     }
 
-    assert "++".equals(opr) || "--".equals(opr)
-        : "Prefix expression is neither increment nor decrement";
+    check("++".equals(opr) || "--".equals(opr),
+        "Prefix expression is neither increment nor decrement", expr);
 
-    var incrDecr = emitIncrementOrDecrement(oprnd, "--".equals(opr));
+    var incrDecr = emitIncrementOrDecrement(oprnd, "--".equals(opr), expr);
 
     // Store the incremented/decremented value (may fail if the operand is not a
     // supported Lvalue).
@@ -507,13 +504,13 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
   @Override
   public MLIRValue casePostfixExpression(PostfixExpression expr) {
     var opr = expr.getOperator();
-    assert "++".equals(opr) ||
-        "--".equals(opr) : "NYI: Postfix operator: " + opr;
+    check("++".equals(opr) ||
+        "--".equals(opr), "NYI: Postfix operator: " + opr, expr);
 
     var oprndExpr = expr.getOperand();
     var oprnd = doSwitch(oprndExpr);
 
-    var incrDecr = emitIncrementOrDecrement(oprnd, "--".equals(opr));
+    var incrDecr = emitIncrementOrDecrement(oprnd, "--".equals(opr), expr);
     new StoreSwitch(incrDecr).doSwitch(oprndExpr);
 
     return oprnd;
@@ -529,7 +526,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
       var next = doSwitch(parts.get(i));
       head = emitBinaryOp("coredsl.concat",
                           getType(head.type.width + next.type.width, false),
-                          head, next);
+                          head, next, concat);
     }
 
     return head;
@@ -540,7 +537,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
     var type = mapType(ac.getExpressionType(expr));
 
     var cond = doSwitch(expr.getCondition());
-    var cast = cc.makeI1Cast(cond);
+    var cast = cc.makeI1Cast(cond, expr);
 
     var values = cc.getValues();
     var counter = cc.getCounter();
@@ -558,14 +555,14 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
         Stream.of(expr.getThenExpression(), expr.getElseExpression()),
         (xCC, xExpr) -> {
           var xVal = new ExpressionSwitch(xCC).doSwitch(xExpr);
-          assert xCC.getUpdatedEntities().isEmpty()
-              : "NYI: conditional expressions with side-effects";
-          var xCast = xCC.makeCast(xVal, type);
-          xCC.emitLn("scf.yield %s : %s", xCast, type);
+          check(xCC.getUpdatedEntities().isEmpty(),
+              "NYI: conditional expressions with side-effects", expr);
+          var xCast = xCC.makeCast(xVal, type, expr);
+          xCC.emitLn(expr, "scf.yield %s : %s", xCast, type);
         });
 
     var result = cc.makeAnonymousValue(type);
-    cc.emitLn("%s = scf.if %s -> (%s) {\n%s} else {\n%s}", result, cast, type,
+    cc.emitLn(expr, "%s = scf.if %s -> (%s) {\n%s} else {\n%s}", result, cast, type,
               thenCC.getStringBuilder().toString().indent(N_SPACES),
               elseCC.getStringBuilder().toString().indent(N_SPACES));
 
@@ -576,7 +573,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
   public MLIRValue caseCastExpression(CastExpression cast) {
     var source = doSwitch(cast.getOperand());
     var type = mapType(ac.getExpressionType(cast));
-    return cc.makeCast(source, type);
+    return cc.makeCast(source, type, cast);
   }
 
   @Override
@@ -587,7 +584,7 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
   @Override
   public MLIRValue caseFunctionCallExpression(FunctionCallExpression call) {
     var calleeRef = call.getTarget();
-    assert calleeRef instanceof EntityReference : "Indirect call encountered";
+    check(calleeRef instanceof EntityReference, "Indirect call encountered", call);
     var callee = ((EntityReference)calleeRef).getTarget();
     assert callee instanceof FunctionDefinition;
     var funcTy = ac.getFunctionSignature((FunctionDefinition)callee);
@@ -597,27 +594,27 @@ class ExpressionSwitch extends CoreDslSwitch<MLIRValue> {
         funcTy.getParamTypes().stream().map(MLIRType::mapType).toList();
     var argsCastStr = Streams
                           .zip(args.stream(), argTys.stream(),
-                               (arg, ty) -> cc.makeCast(arg, ty))
+                               (arg, ty) -> cc.makeCast(arg, ty, call))
                           .map(Object::toString)
                           .collect(joining(", "));
     var argTysStr =
         argTys.stream().map(Object::toString).collect(joining(", "));
     if (funcTy.getReturnType().isVoid()) {
-      cc.emitLn("func.call @%s(%s) : (%s) -> ()", callee.getName(), argsCastStr,
+      cc.emitLn(call, "func.call @%s(%s) : (%s) -> ()", callee.getName(), argsCastStr,
                 argTysStr);
       return cc.makeAnonymousValue(MLIRType.DUMMY);
     }
 
     var retTy = mapType(funcTy.getReturnType());
     var retVal = cc.makeAnonymousValue(retTy);
-    cc.emitLn("%s = func.call @%s(%s) : (%s) -> %s", retVal, callee.getName(),
+    cc.emitLn(call, "%s = func.call @%s(%s) : (%s) -> %s", retVal, callee.getName(),
               argsCastStr, argTysStr, retTy);
     return retVal;
   }
 
   @Override
   public MLIRValue defaultCase(EObject obj) {
-    cc.emitLn("// unhandled: %s", obj);
+    cc.emitLn(obj, "// unhandled: %s", obj);
     return cc.makeAnonymousValue(MLIRType.DUMMY);
   }
 }

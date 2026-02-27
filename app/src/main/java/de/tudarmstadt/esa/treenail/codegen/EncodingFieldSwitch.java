@@ -9,15 +9,18 @@ import com.minres.coredsl.coreDsl.BitValue;
 import com.minres.coredsl.coreDsl.NamedEntity;
 import com.minres.coredsl.coreDsl.util.CoreDslSwitch;
 import com.minres.coredsl.util.TypedBigInteger;
+import org.eclipse.emf.ecore.EObject;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-class EncodingFieldSwitch extends CoreDslSwitch<String> {
+class EncodingFieldSwitch extends CoreDslSwitch<String> implements BaseCodegen {
   private final Map<NamedEntity, MLIRValue> values;
   private final Map<String, List<EncodingValue>> splitValues =
       new LinkedHashMap<>();
+  private final EObject eObject;
 
   private static final String UNIQUE_PREFIX = "TREENAIL_WAS_HERE_";
 
@@ -38,8 +41,9 @@ class EncodingFieldSwitch extends CoreDslSwitch<String> {
     }
   }
 
-  EncodingFieldSwitch(Map<NamedEntity, MLIRValue> values) {
+  EncodingFieldSwitch(Map<NamedEntity, MLIRValue> values, EObject eObject) {
     this.values = values;
+    this.eObject = eObject;
   }
 
   private String toBitString(TypedBigInteger bigInt) {
@@ -102,15 +106,14 @@ class EncodingFieldSwitch extends CoreDslSwitch<String> {
       var expectedEnd = parts.get(0).end;
       // Sanity checks
       for (var v : parts) {
-        assert expectedName.equals(v.name.getName())
-            : "ERROR: split field changed its name";
-        if (expectedEnd != v.end) {
-          throw new IllegalArgumentException(
-              "Invalid encoding mask! A value " + expectedName +
-              (" was split into multiple parts and bits are missing between "
-               + "[") +
-              v.end + ":" + expectedEnd + "]");
-        }
+        check(expectedName.equals(v.name.getName()), "ERROR: split field changed its name", eObject);
+        check(expectedEnd == v.end,
+          "Invalid encoding mask! A value " + expectedName +
+          (" was split into multiple parts and bits are missing between "
+                  + "[") +
+          v.end + ":" + expectedEnd + "]",
+          eObject
+        );
         expectedEnd = v.start + 1;
       }
 

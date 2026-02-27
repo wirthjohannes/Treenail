@@ -83,11 +83,11 @@ class RangeAnalyzer {
       var ac = cc.getAnalysisContext();
       var architecturalStateType = MLIRType.mapType(ac.getDeclaredType(entity));
       var architecturalStateVal = cc.makeAnonymousValue(architecturalStateType);
-      cc.emitLn("%s = coredsl.get @%s : %s", architecturalStateVal,
+      cc.emitLn(entity, "%s = coredsl.get @%s : %s", architecturalStateVal,
                 entity.getName(), architecturalStateType);
       value = architecturalStateVal;
     }
-    return cc.makeCast(value, castType);
+    return cc.makeCast(value, castType, entity);
   }
 
   static RangeResult analyze(Expression fromExpr, Expression toExpr,
@@ -107,7 +107,7 @@ class RangeAnalyzer {
         res.from = cc.getConstantValue(fromExpr, null);
         return res;
       }
-      res.base = cc.makeCast(exprSwitch.doSwitch(fromExpr), indexType);
+      res.base = cc.makeCast(exprSwitch.doSwitch(fromExpr), indexType, fromExpr);
       return res;
     }
 
@@ -142,8 +142,8 @@ class RangeAnalyzer {
       }
     }
 
-    assert false : ("NYI: more complicated range expressions, such as "
-                    + "X[MEM[0] : MEM[0] + 1]");
+    BaseCodegen.checkS(false, "NYI: more complicated range expressions, such as "
+                    + "X[MEM[0] : MEM[0] + 1]", fromExpr);
     return null;
   }
 }

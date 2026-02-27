@@ -31,6 +31,8 @@ public class App {
   @Inject IResourceValidator validator;
   @Inject JavaIoFileSystemAccess fileAccess;
 
+  public static boolean includeCoreDSLReferences = false;
+
   public DescriptionContent parse(String fileName) {
     var resourceSet = resourceSetProvider.get();
     var resource = resourceSet.getResource(URI.createFileURI(fileName), true);
@@ -81,6 +83,11 @@ public class App {
             .longOpt("respectHLSAttr")
             .desc("When provided, only generate MLIR for instructions with the [[hls]] attribute")
             .build());
+    options.addOption(
+        Option.builder()
+            .longOpt("includeCoreDSLReferences")
+            .desc("When provided, include references to the CoreDSL sources in the generated MLIR")
+            .build());
     options.addOption(Option.builder("h")
                           .longOpt("help")
                           .required(false)
@@ -119,6 +126,7 @@ public class App {
       mlirOutPath = cmd.getOptionValue("o");
       toplevel = cmd.getOptionValue("t");
       respectHLS = cmd.hasOption("respectHLSAttr");
+      if (cmd.hasOption("includeCoreDSLReferences")) App.includeCoreDSLReferences = true;
     } catch (ParseException e) {
       System.err.println(e.getMessage());
       printHelp(options);
